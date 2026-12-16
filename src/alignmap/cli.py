@@ -97,7 +97,7 @@ def _cmd_fetch(args) -> int:
         terms = TERM_SETS[args.terms]
     paths = fetch_years(
         range(lo, hi + 1), args.out, terms,
-        max_per_year=args.max_per_year, refresh=args.refresh, delay=args.delay,
+        max_per_year=args.max_per_year, refresh=args.refresh, delay=args.delay, page_size=args.page_size,
     )
     print(f"\nDone. {len(paths)} files in {args.out}. Next: alignmap run --input {args.out}")
     return 0
@@ -219,6 +219,8 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--terms-file", help="text file with one search phrase per line (overrides --terms)")
     f.add_argument("--max-per-year", type=int, default=3000)
     f.add_argument("--delay", type=float, default=3.1, help="seconds between requests (arXiv asks for >= 3)")
+    f.add_argument("--page-size", type=int, default=100,
+                   help="papers per request (arXiv allows up to 2000); larger pages mean fewer requests")
     f.add_argument("--refresh", action="store_true", help="ignore cached years")
     f.add_argument("--out", default="data/raw")
     f.set_defaults(func=_cmd_fetch)

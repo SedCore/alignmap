@@ -154,9 +154,110 @@ def test_http_get_retries_then_gives_up(monkeypatch):
 
     monkeypatch.setattr(fetch.urllib.request, "urlopen", boom)
     with pytest.raises(urllib.error.HTTPError):
-        fetch.default_http_get("http://x", retries=3, sleep=waits.append)
+        fetch.default_http_get("http://x", waits=(5, 10), sleep=waits.append, log=lambda *_: None)
     assert len(attempts) == 3
-    assert waits == [5, 10]  # exponential back-off, no sleep after the final failure
+    assert waits == [5, 10]  # one wait per retry, no sleep after the final failure
+
+
+def test_default_waits_ride_out_a_throttle_of_several_minutes():
+    assert fetch.RETRY_WAITS[0] >= 30 and max(fetch.RETRY_WAITS) >= 300
+    assert sum(fetch.RETRY_WAITS) >= 20 * 60  # arXiv's per-IP throttle can last minutes, not seconds
+
+
+def test_http_get_waits_out_a_429_and_honours_retry_after(monkeypatch):
+    import urllib.error
+
+    answers = iter([
+        urllib.error.HTTPError("http://x", 429, "Rate exceeded", {"Retry-After": "200"}, None),
+        urllib.error.HTTPError("http://x", 429, "Rate exceeded", {}, None),
+    ])
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"ok"
+
+    def flaky(req, timeout=None):
+        exc = next(answers, None)
+        if exc is not None:
+            raise exc
+        return Resp()
+
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", flaky)
+    waits, logs = [], []
+    assert fetch.default_http_get("http://x", waits=(30, 60), sleep=waits.append, log=logs.append) == "ok"
+    assert waits == [200, 60]  # the server's Retry-After wins when it asks for longer
+    assert len(logs) == 2 and "429" in logs[0] and "200 s" in logs[0]
+
+
+def test_an_empty_page_is_asked_for_again_before_moving_on():
+    calls, sleeps = [], []
+    real = fake_arxiv(5, calls)
+    hiccups = {2: 1}  # the page starting at 2 comes back empty once
+
+    def http_get(url):
+        start = int(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["start"][0])
+        if hiccups.get(start):
+            hiccups[start] -= 1
+            calls.append(("empty", start))
+            return make_feed([], 5)
+        return real(url)
+
+    info = {}
+    out = fetch.fetch_window("q", page_size=2, delay=1.0, http_get=http_get, sleep=sleeps.append,
+                             log=lambda *_: None, info=info)
+    assert len(out) == 5 and info == {"total_reported": 5, "stopped_early": False}
+    assert ("empty", 2) in calls and 10.0 in sleeps
+
+
+def test_persistently_empty_pages_stop_the_query_and_say_so(tmp_path):
+    def http_get(url):
+        start = int(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["start"][0])
+        return make_feed([entry(i) for i in range(start, start + 2)] if start < 2 else [], 6)
+
+    logs = []
+    paths = fetch.fetch_years([2022], tmp_path, ["AI alignment"], page_size=2, http_get=http_get,
+                              sleep=lambda s: None, log=logs.append)
+    assert len(read_jsonl(paths[0])) == 2
+    manifest = next(tmp_path.glob("manifest_*.json")).read_text(encoding="utf-8")
+    assert '"stopped_early": true' in manifest and '"total_reported": 6' in manifest
+    assert any("WARNING" in line for line in logs)
+
+
+def test_finished_years_are_in_the_manifest_even_if_a_later_year_fails(tmp_path):
+    calls = []
+    good = fake_arxiv(3, calls)
+
+    def http_get(url):
+        if "2023" in urllib.parse.unquote(url):
+            raise RuntimeError("throttled for good")
+        return good(url)
+
+    with pytest.raises(RuntimeError):
+        fetch.fetch_years([2022, 2023], tmp_path, ["AI alignment"], page_size=5, http_get=http_get,
+                          sleep=lambda s: None, log=lambda *_: None)
+    manifest = next(tmp_path.glob("manifest_*.json")).read_text(encoding="utf-8")
+    assert '"2022"' in manifest and '"2023"' not in manifest
+    # and a rerun starts at the year that failed
+    calls.clear()
+    fetch.fetch_years([2022], tmp_path, ["AI alignment"], page_size=5, http_get=good,
+                      sleep=lambda s: None, log=lambda *_: None)
+    assert calls == []
+
+
+def test_cli_fetch_passes_the_page_size(monkeypatch, tmp_path):
+    from alignmap import cli
+
+    seen = {}
+    monkeypatch.setattr(cli, "fetch_years", lambda years, out, terms, **kw: seen.update(kw) or [])
+    assert cli.main(["fetch", "--years", "2022-2022", "--page-size", "500", "--delay", "5",
+                     "--out", str(tmp_path)]) == 0
+    assert seen["page_size"] == 500 and seen["delay"] == 5
 
 
 def test_http_get_does_not_retry_client_errors(monkeypatch):
@@ -170,7 +271,7 @@ def test_http_get_does_not_retry_client_errors(monkeypatch):
 
     monkeypatch.setattr(fetch.urllib.request, "urlopen", not_found)
     with pytest.raises(urllib.error.HTTPError):
-        fetch.default_http_get("http://x", retries=5, sleep=lambda s: None)
+        fetch.default_http_get("http://x", sleep=lambda s: None, log=lambda *_: None)
     assert len(attempts) == 1
 
 

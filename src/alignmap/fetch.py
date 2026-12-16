@@ -12,6 +12,7 @@ Design notes
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -171,18 +172,39 @@ def parse_feed(xml_text: str) -> tuple[list[dict], int]:
     return records, total
 
 
-def default_http_get(url: str, *, retries: int = 5, timeout: int = 60, sleep=time.sleep) -> str:
+# arXiv has enforced tighter per-IP limits since February 2026 and a throttle (HTTP 429) can last
+# several minutes, so the waits grow to five minutes (about 27 minutes in all) before giving up.
+RETRY_WAITS = (30, 60, 120, 240, 300, 300, 300, 300)
+MAX_RETRY_AFTER = 900  # never wait longer than this, whatever the server asks
+
+
+def _retry_after(exc) -> float:
+    """Seconds the server asked us to wait (Retry-After header), or 0."""
+    headers = getattr(exc, "headers", None) or {}
+    try:
+        return min(MAX_RETRY_AFTER, max(0.0, float(headers.get("Retry-After"))))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def default_http_get(
+    url: str, *, waits: Sequence[float] = RETRY_WAITS, timeout: int = 60, sleep=time.sleep, log=print
+) -> str:
+    """GET with patient retries on 429, 5xx and network errors (one try, then one per entry of ``waits``)."""
     req = urllib.request.Request(url, headers={"User-Agent": "alignmap/0.1 (research prototype)"})
-    for attempt in range(retries):
+    for attempt in range(len(waits) + 1):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read().decode("utf-8")
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
             code = getattr(exc, "code", None)
             retriable = code is None or code == 429 or code >= 500
-            if not retriable or attempt == retries - 1:
+            if not retriable or attempt == len(waits):
                 raise
-            sleep(min(60, 5 * 2**attempt))
+            wait = max(waits[attempt], _retry_after(exc))
+            log(f"    arXiv answered {code or type(exc).__name__}; waiting {wait:.0f} s "
+                f"(retry {attempt + 1} of {len(waits)})")
+            sleep(wait)
     raise RuntimeError("unreachable")
 
 
@@ -195,20 +217,40 @@ def fetch_window(
     http_get: HttpGet | None = None,
     sleep=time.sleep,
     log=print,
+    info: dict | None = None,
+    empty_retries: int = 3,
 ) -> list[dict]:
-    """Page through one arXiv query, returning at most ``max_results`` records."""
-    http_get = http_get or default_http_get
+    """Page through one arXiv query, returning at most ``max_results`` records.
+
+    arXiv sometimes answers a valid page with no entries. Such a page is asked for again
+    (``empty_retries`` times, after a longer pause); if it stays empty the query stops early, a warning
+    is logged and ``info`` (if given) records ``stopped_early`` and the total arXiv reported.
+    """
+    http_get = http_get or functools.partial(default_http_get, sleep=sleep, log=log)
     out: list[dict] = []
-    start = 0
+    start, total, empty = 0, 0, 0
+    stopped_early = False
     while len(out) < max_results:
         n = min(page_size, max_results - len(out))
         records, total = parse_feed(http_get(_url(query, start, n)))
+        if not records and start < min(total, max_results):
+            if empty < empty_retries:
+                empty += 1
+                log(f"    empty page at {start} of {total}; asking again in {10 * delay:.0f} s")
+                sleep(10 * delay)
+                continue
+            stopped_early = True
+            log(f"    WARNING: arXiv kept returning empty pages; stopped at {start} of {total}")
+            break
+        empty = 0
         out.extend(records)
         start += len(records)
         log(f"    {len(out)}/{min(total, max_results)}")
         if not records or start >= total:
             break
         sleep(delay)
+    if info is not None:
+        info.update(total_reported=total, stopped_early=stopped_early)
     return out
 
 
@@ -251,6 +293,7 @@ def fetch_years(
             continue
         log(f"{y}: fetching from arXiv ...")
         query = build_query(terms, date(y, 1, 1), date(y, 12, 31))
+        info: dict = {}
         records = fetch_window(
             query,
             max_results=max_per_year,
@@ -259,13 +302,18 @@ def fetch_years(
             http_get=http_get,
             sleep=sleep,
             log=log,
+            info=info,
         )
         write_jsonl(records, path)
         manifest["years"][str(y)] = {
             "n": len(records),
             "capped": len(records) >= max_per_year,
+            "total_reported": info.get("total_reported"),
+            "stopped_early": info.get("stopped_early", False),
             "retrieved": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
+        # saved after every year, so an interrupted fetch keeps the provenance of the years it finished
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         paths.append(path)
         sleep(delay)
 
