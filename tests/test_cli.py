@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from alignmap.cli import _config, build_parser, main
@@ -174,3 +175,13 @@ def test_run_with_drop_tags_excludes_those_posts_and_says_so_in_the_report(tmp_p
     assert run["corpus"]["dropped_tag"] == n_with_tag
     assert run["config"]["drop_tags"] == [tag]
     assert f"{n_with_tag} excluded by tag" in (out / "report.md").read_text(encoding="utf-8")
+
+
+def test_run_reports_where_the_change_happens_per_source_group(tmp_path):
+    out = tmp_path / "demo"
+    assert main(["demo", "--out", str(out), "--kind", "composition"]) == 0
+    text = (out / "report.md").read_text(encoding="utf-8")
+    assert "## Where does the change happen? Shares within each source group" in text
+    assert "forum 2021–2022" in text and "Totals per group and period" in text
+    flat = pd.read_csv(out / "share_by_group.csv", index_col=0)
+    assert "forum|2021–2022|share" in flat.columns and "label" in flat.columns

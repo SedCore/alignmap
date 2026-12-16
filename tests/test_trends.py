@@ -2,7 +2,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from alignmap.trends import parse_year_range, share_by_year, shift_table, shift_table_adjusted, usable_groups
+from alignmap.trends import (
+    group_period_shares,
+    parse_year_range,
+    share_by_year,
+    shift_table,
+    shift_table_adjusted,
+    usable_groups,
+)
 
 from conftest import cluster_of_topic
 
@@ -160,3 +167,31 @@ def test_composition_toy_pooled_analysis_is_fooled_but_adjusted_is_not(compositi
     af, gov = adj.loc[cl["agent_foundations"]], adj.loc[cl["governance"]]  # real, within-venue changes
     assert af["log2_ratio"] < -0.5 and bool(af["significant"])
     assert gov["log2_ratio"] > 0.3 and bool(gov["significant"])
+
+
+def test_group_period_shares_reports_within_group_shares_and_counts():
+    df = pd.DataFrame({
+        "cluster": [0, 0, 1, 1, 1, 0, 1, 1],
+        "group": ["forum"] * 5 + ["papers"] * 3,
+        "year": [2021, 2022, 2021, 2025, 2026, 2025, 2025, 2026],
+    })
+    t = group_period_shares(df, (2021, 2022), (2025, 2026))
+    assert list(t.index) == [0, 1]
+    assert t.loc[0, ("forum", "2021–2022", "share")] == pytest.approx(2 / 3)
+    assert t.loc[1, ("forum", "2025–2026", "share")] == 1.0
+    assert t.loc[1, ("papers", "2025–2026", "n")] == 2
+    assert np.isnan(t.loc[0, ("papers", "2021–2022", "share")])  # no papers in the baseline: no share
+    only_forum = group_period_shares(df, (2021, 2022), (2025, 2026), groups=["forum"])
+    assert {g for g, _, _ in only_forum.columns} == {"forum"}
+
+
+def test_group_period_shares_shows_the_composition_toy_changes_inside_each_venue(composition_clustered):
+    from conftest import cluster_of_topic
+
+    df = composition_clustered
+    topic = cluster_of_topic(df)
+    t = group_period_shares(df, (2021, 2022), (2025, 2026))
+    forum = "forum"
+    assert {g for g, _, _ in t.columns} == {"forum", "papers"}
+    af = topic["agent_foundations"]
+    assert t.loc[af, (forum, "2025–2026", "share")] < t.loc[af, (forum, "2021–2022", "share")]

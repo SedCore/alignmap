@@ -19,18 +19,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-umap = ["umap-learn>=0.5"]
+umap = ["umap-learn>=0.5,<0.7"]
 sbert = ["sentence-transformers>=2.7"]
 llm = ["anthropic>=0.40"]
 # everything the "modern-*" presets need
-modern = ["umap-learn>=0.5", "sentence-transformers>=2.7"]
-dev = ["pytest>=7", "umap-learn>=0.5"]
+modern = ["umap-learn>=0.5,<0.7", "sentence-transformers>=2.7"]
+dev = ["pytest>=7", "umap-learn>=0.5,<0.7"]
 
 [project.scripts]
 alignmap = "alignmap.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+alignmap = ["fonts/*.ttf", "fonts/OFL.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

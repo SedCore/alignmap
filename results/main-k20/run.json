@@ -180,5 +180,6 @@
     "forum",
     "papers"
   ],
-  "groups_excluded": []
+  "groups_excluded": [],
+  "figure_font": "Liberation Sans"
 }

@@ -9,6 +9,7 @@ almost no time).
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -58,10 +59,46 @@ def compare_arms(
     return pd.DataFrame(rows), used_tags
 
 
+def compare_arms_seeds(
+    df: pd.DataFrame,
+    arms: dict[str, RunConfig],
+    seeds: list[int],
+    *,
+    cache_dir=None,
+    n_rounds: int = 3,
+    log=print,
+) -> tuple[pd.DataFrame, list[str]]:
+    """``compare_arms`` repeated with every seed (the arms' own seed is replaced). One row per arm and seed."""
+    tables, used = [], []
+    for s in seeds:
+        log(f"--- seed {s} ---")
+        table, used_s = compare_arms(df, {n: replace(c, seed=s) for n, c in arms.items()},
+                                     cache_dir=cache_dir, n_rounds=n_rounds, log=log)
+        tables.append(table.assign(seed=s))
+        used = used_s or used
+    return pd.concat(tables, ignore_index=True), used
+
+
+SPREAD_COLS = ("n_clusters", "noise_fraction", "stability_ari", "tags_ami", "tags_v_measure", "tags_coverage", "seconds")
+
+
+def summarise_seeds(table: pd.DataFrame) -> pd.DataFrame:
+    """Per arm: mean of each numeric column, plus ``<col>_sd`` (standard deviation over seeds)."""
+    keep = ["arm", "embedder", "clustering"]
+    num = [c for c in SPREAD_COLS if c in table.columns]
+    g = table.groupby("arm", sort=False)
+    out = g[keep[1:]].first().join(g[num].mean()).join(g[num].std(ddof=1).add_suffix("_sd"))
+    out["n_seeds"] = g.size()
+    return out.reset_index()
+
+
 def write_compare(table: pd.DataFrame, used_tags: list[str], path, *, n_docs: int, sources: dict) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     table.to_csv(path.with_suffix(".csv"), index=False)
+    seeds = sorted(table["seed"].unique()) if "seed" in table.columns else []
+    if seeds:
+        table = summarise_seeds(table)
 
     cols = [
         ("arm", "Arm"), ("embedder", "Embedder"), ("clustering", "Clustering"), ("n_clusters", "Clusters"),
@@ -70,7 +107,12 @@ def write_compare(table: pd.DataFrame, used_tags: list[str], path, *, n_docs: in
     ]
     cols = [(c, h) for c, h in cols if c in table.columns]
 
-    def fmt(c, v):
+    def fmt(c, v, row=None):
+        sd = row.get(f"{c}_sd") if row is not None else None
+        if sd is not None and not pd.isna(sd) and c != "seconds":
+            if c in ("noise_fraction", "tags_coverage"):
+                return f"{v:.1%} ± {sd:.1%}"
+            return f"{v:.1f} ± {sd:.1f}" if c == "n_clusters" else f"{v:.3f} ± {sd:.3f}"
         if isinstance(v, float):
             if c in ("noise_fraction", "tags_coverage"):
                 return f"{v:.1%}"
@@ -79,12 +121,14 @@ def write_compare(table: pd.DataFrame, used_tags: list[str], path, *, n_docs: in
 
     lines = [
         "# Method comparison", "",
-        f"{n_docs:,} papers from " + ", ".join(f"{k} ({v:,})" for k, v in sources.items()) + ".", "",
+        f"{n_docs:,} papers from " + ", ".join(f"{k} ({v:,})" for k, v in sources.items()) + "."
+        + (f" Each arm was run with {len(seeds)} seeds ({', '.join(str(s) for s in seeds)}); cells show the mean ± "
+           "standard deviation over seeds." if seeds else ""), "",
         "| " + " | ".join(h for _, h in cols) + " |",
         "|" + "|".join("---" for _ in cols) + "|",
     ]
     for _, row in table.iterrows():
-        lines.append("| " + " | ".join(fmt(c, row[c]) for c, _ in cols) + " |")
+        lines.append("| " + " | ".join(fmt(c, row[c], row) for c, _ in cols) + " |")
     stability_note = (
         "*Stability* is the mean adjusted Rand index between runs on random 80% subsamples; *Noise* is the "
         "share of papers a density-based method leaves unassigned."

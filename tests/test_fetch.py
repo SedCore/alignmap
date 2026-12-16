@@ -172,3 +172,19 @@ def test_http_get_does_not_retry_client_errors(monkeypatch):
     with pytest.raises(urllib.error.HTTPError):
         fetch.default_http_get("http://x", retries=5, sleep=lambda s: None)
     assert len(attempts) == 1
+
+
+def test_broad_terms_extend_the_core_list_with_pre_2023_phrases_only():
+    from alignmap.fetch import BROAD_TERMS, CORE_TERMS, EXTENDED_TERMS, TERM_SETS, terms_tag
+
+    assert BROAD_TERMS[: len(CORE_TERMS)] == CORE_TERMS and len(BROAD_TERMS) > len(CORE_TERMS)
+    post_2022 = set(EXTENDED_TERMS) - set(CORE_TERMS)
+    assert not post_2022 & set(BROAD_TERMS)  # none of the post-2022 vocabulary
+    assert len(set(BROAD_TERMS)) == len(BROAD_TERMS)
+    assert terms_tag(BROAD_TERMS) == "broad" and set(TERM_SETS) == {"core", "broad", "extended"}
+
+
+def test_cli_accepts_the_broad_term_set():
+    from alignmap.cli import build_parser
+
+    assert build_parser().parse_args(["fetch", "--terms", "broad"]).terms == "broad"

@@ -5,10 +5,16 @@ clusters are too many for categorical colour), and a diverging bar chart for "la
 share" with grey for changes whose interval includes zero, so only evidence gets colour. Direction
 is also carried by position and text, never by colour alone. When a source-adjusted estimate is
 plotted, hollow diamonds mark the unadjusted (pooled) estimate so composition effects are visible.
+
+Font: Arial when it is installed, otherwise Liberation Sans, which ships with the package
+(``alignmap/fonts``, SIL Open Font License) and has the same letter widths as Arial, so the layout
+is the same either way. Matplotlib's default (DejaVu Sans) is never used.
 """
 
 from __future__ import annotations
 
+import functools
+import json
 from pathlib import Path
 
 import matplotlib
@@ -17,6 +23,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+from matplotlib import font_manager  # noqa: E402
 from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
@@ -30,8 +37,68 @@ SEQUENTIAL = [  # one-hue ramp, steps 100 -> 700
 ]
 
 
+NOISE_LABEL = "Unassigned (noise)"
+
+PREFERRED_FONT = "Arial"
+BUNDLED_FONT = "Liberation Sans"  # metric-compatible with Arial; files and licence in alignmap/fonts
+FONT_DIR = Path(__file__).parent / "fonts"
+_bundled_registered = False
+
+
+def _register_bundled_fonts() -> None:
+    global _bundled_registered
+    if not _bundled_registered:
+        for f in sorted(FONT_DIR.glob("*.ttf")):
+            font_manager.fontManager.addfont(str(f))
+        _bundled_registered = True
+
+
+def _installed(family: str) -> bool:
+    """True if matplotlib can find a font file whose family is exactly ``family``."""
+    try:
+        path = font_manager.findfont(font_manager.FontProperties(family=family), fallback_to_default=False)
+    except ValueError:
+        return False
+    return font_manager.FontProperties(fname=path).get_name() == family
+
+
+def figure_font() -> str:
+    """The font family the figures use: Arial if installed, else the bundled Liberation Sans."""
+    _register_bundled_fonts()
+    for family in (PREFERRED_FONT, BUNDLED_FONT):
+        if _installed(family):
+            return family
+    raise RuntimeError(
+        f"Neither {PREFERRED_FONT} nor {BUNDLED_FONT} is available, and the figures will not fall back to "
+        f"DejaVu Sans. The bundled font files should be in {FONT_DIR}; reinstall alignmap "
+        "(pip install -e .) or install Liberation Sans (Debian/Ubuntu: sudo apt install fonts-liberation2)."
+    )
+
+
+def font_rc() -> dict:
+    """Matplotlib settings that put every piece of text, maths included, in the figure font."""
+    family = figure_font()
+    families = [family] if family == BUNDLED_FONT else [family, BUNDLED_FONT]  # 2nd: only for missing glyphs
+    return {
+        "font.family": "sans-serif", "font.sans-serif": families,
+        "mathtext.fontset": "custom", "mathtext.default": "regular",
+        "mathtext.rm": family, "mathtext.sf": family,
+        "mathtext.it": f"{family}:italic", "mathtext.bf": f"{family}:bold",
+    }
+
+
+def _with_figure_font(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with plt.rc_context(font_rc()):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
 def _trunc(text: str, n: int = 54) -> str:
-    return text if len(text) <= n else text[: n - 1] + "…"
+    text = text if len(text) <= n else text[: n - 1] + "…"
+    return text.replace("$", r"\$")  # a literal dollar sign, not the start of a formula
 
 
 def _style(ax, grid_axis: str) -> None:
@@ -45,6 +112,7 @@ def _style(ax, grid_axis: str) -> None:
     ax.set_axisbelow(True)
 
 
+@_with_figure_font
 def plot_share_heatmap(
     share: pd.DataFrame,
     names: dict[int, str],
@@ -92,6 +160,7 @@ def plot_share_heatmap(
     plt.close(fig)
 
 
+@_with_figure_font
 def plot_shift(
     shift: pd.DataFrame,
     names: dict[int, str],
@@ -115,6 +184,7 @@ def plot_shift(
         fmt="none", ecolor=INK2, elinewidth=1, capsize=2.5, zorder=3,
     )
     extent = [d["ci_high"].max(), -d["ci_low"].min()]
+    pooled_vals = np.full(len(d), np.nan)
     if pooled is not None:
         pooled_vals = pooled.set_index("cluster")["log2_ratio"].reindex(d["cluster"]).to_numpy()
         ax.scatter(pooled_vals, y, marker="D", s=26, facecolors=SURFACE, edgecolors=INK, linewidths=1.1, zorder=4)
@@ -124,12 +194,14 @@ def plot_shift(
     ax.set_yticklabels([_trunc(names[int(c)]) for c in d["cluster"]], color=INK)
     span = float(max(extent)) * 1.18
     ax.set_xlim(-span, span)
-    for yi, (_, row) in zip(y, d.iterrows()):  # label only the flagged bars
+    for yi, (_, row), pv in zip(y, d.iterrows(), pooled_vals):  # label only the flagged bars
         if row["significant"]:
             right = row["log2_ratio"] > 0
+            # beyond the interval, and beyond the pooled diamond when that sits further out
+            edge = np.nanmax([row["ci_high"], pv]) if right else np.nanmin([row["ci_low"], pv])
             ax.text(
-                (row["ci_high"] if right else row["ci_low"]) + (0.03 if right else -0.03) * span,
-                yi, f"{row['log2_ratio']:+.1f}", va="center", ha="left" if right else "right",
+                edge + (0.03 if right else -0.03) * span,
+                yi, f"{row['log2_ratio']:+.1f}".replace("-", "−"), va="center", ha="left" if right else "right",
                 fontsize=8, color=INK,
             )
     ax.set_xlabel(
@@ -154,6 +226,51 @@ def plot_shift(
     ax.set_title(title, loc="left", color=INK, fontsize=11.5, fontweight="bold", pad=10)
     fig.savefig(path, dpi=160, bbox_inches="tight", facecolor=SURFACE)
     plt.close(fig)
+
+
+def draw_figures(
+    fig_dir, *, share: pd.DataFrame, label_of: dict[int, str], year_counts: dict[int, int],
+    shift: pd.DataFrame, pooled: pd.DataFrame, adjusted: bool,
+    baseline: tuple[int, int], recent: tuple[int, int], synthetic: bool = False,
+) -> list[Path]:
+    """The two figures of a run: share heatmap and change in share (``shift`` is the adjusted table if any)."""
+    fig_dir = Path(fig_dir)
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    suffix = " (synthetic)" if synthetic else ""
+    heat, bars = fig_dir / "share_heatmap.png", fig_dir / "shift.png"
+    plot_share_heatmap(share, label_of, year_counts, heat, "Share of papers per cluster and year" + suffix)
+    plot_shift(
+        shift, label_of, bars, baseline, recent,
+        ("Source-adjusted change in share" if adjusted else "Change in share") + suffix,
+        pooled=pooled if adjusted else None,
+    )
+    return [heat, bars]
+
+
+def replot(run_dir) -> list[Path]:
+    """Redraw the figures of a finished run from its saved tables (nothing is recomputed)."""
+    run_dir = Path(run_dir)
+    summary = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    clusters = json.loads((run_dir / "clusters.json").read_text(encoding="utf-8"))
+    share = pd.read_csv(run_dir / "share_by_year.csv", index_col=0)
+    pooled = pd.read_csv(run_dir / "shift_pooled.csv")
+    adjusted = bool(summary.get("source_adjusted"))
+    shift = pd.read_csv(run_dir / "shift_adjusted.csv") if adjusted else pooled
+    label_of = {int(c["id"]): c["label"] for c in clusters}
+    if summary.get("noise_fraction", 0) > 0 or (share.index < 0).any():
+        label_of[-1] = NOISE_LABEL
+    corpus, cfg = summary["corpus"], summary["config"]
+    sources = corpus.get("by_source") or {}
+    paths = draw_figures(
+        run_dir / "figures", share=share, label_of=label_of,
+        year_counts={int(y): int(n) for y, n in corpus["by_year"].items()},
+        shift=shift, pooled=pooled, adjusted=adjusted,
+        baseline=tuple(cfg["baseline"]), recent=tuple(cfg["recent"]),
+        synthetic=bool(sources) and all(str(s).startswith("synthetic") for s in sources),
+    )
+    summary["figure_font"] = figure_font()
+    (run_dir / "run.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return paths
 
 
 def _esc(text: str) -> str:
@@ -247,6 +364,30 @@ def write_report(path: Path, ctx: dict) -> None:
         if ctx["adjusted"]:
             cells += f" {pooled_by[int(row['cluster'])]:+.2f} |"
         lines.append(cells)
+
+    by_group = ctx.get("by_group")
+    if by_group is not None and not by_group.empty:
+        order = [int(c) for c in shift["cluster"]]
+        keys = [(g, p) for g, p, v in by_group.columns if v == "share"]
+        lines += [
+            "",
+            "## Where does the change happen? Shares within each source group",
+            "",
+            "Each cluster's share of a source group's papers in each period (counts in brackets). A shift that "
+            "appears in every group is a change in topics; one that appears only in the pooled estimate is a "
+            "change in the mix of venues.",
+            "",
+            "| Cluster | " + " | ".join(f"{g} {p}" for g, p in keys) + " |",
+            "|---|" + "---:|" * len(keys),
+        ]
+        for c in order:
+            if c not in by_group.index:
+                continue
+            row = by_group.loc[c]
+            cells = [f"{_pct(row[(g, p, 'share')])} ({int(row[(g, p, 'n')]):,})" for g, p in keys]
+            lines.append(f"| {_esc(names[c])} | " + " | ".join(cells) + " |")
+        lines += ["", "Totals per group and period: " + ", ".join(
+            f"{g} {p}: {int(by_group[(g, p, 'n')].sum()):,}" for g, p in keys) + "."]
 
     lines += [
         "",

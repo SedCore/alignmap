@@ -117,6 +117,40 @@ def usable_groups(
     return sorted(g for g in set(b.index) & set(r.index) if b[g] >= min_docs and r[g] >= min_docs)
 
 
+def period_label(lo: int, hi: int) -> str:
+    return f"{lo}" if lo == hi else f"{lo}–{hi}"
+
+
+def group_period_shares(
+    df: pd.DataFrame,
+    baseline: tuple[int, int],
+    recent: tuple[int, int],
+    *,
+    groups: list[str] | None = None,
+    cluster_col: str = "cluster",
+    group_col: str = "group",
+) -> pd.DataFrame:
+    """Each cluster's share of a source group's papers, per period (unsmoothed, so it can be read as is).
+
+    Rows = clusters; columns ``(group, period, "n" | "share")``. The adjusted shift combines exactly these
+    within-group shares, so this table shows *where* a change happens: in the forums, in the papers, or
+    in both. ``groups`` defaults to every group present.
+    """
+    clusters = np.sort(df[cluster_col].unique())
+    groups = groups if groups is not None else sorted(df[group_col].unique())
+    cols = {}
+    for g in groups:
+        for lo, hi in (baseline, recent):
+            cell = df[(df[group_col] == g) & df["year"].between(lo, hi)]
+            n = cell[cluster_col].value_counts().reindex(clusters, fill_value=0)
+            total = int(n.sum())
+            cols[(g, period_label(lo, hi), "n")] = n.to_numpy()
+            cols[(g, period_label(lo, hi), "share")] = (n / total).to_numpy() if total else np.full(len(clusters), np.nan)
+    out = pd.DataFrame(cols, index=pd.Index(clusters, name=cluster_col))
+    out.columns = pd.MultiIndex.from_tuples(out.columns, names=[group_col, "period", "value"])
+    return out
+
+
 def shift_table_adjusted(
     df: pd.DataFrame,
     baseline: tuple[int, int],

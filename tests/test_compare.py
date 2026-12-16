@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from alignmap.compare import compare_arms, write_compare
+from alignmap.compare import compare_arms, compare_arms_seeds, summarise_seeds, write_compare
 from alignmap.corpus import build_corpus
 from alignmap.pipeline import RunConfig
 from alignmap.presets import PRESETS, apply_preset
@@ -72,3 +72,18 @@ def test_write_compare_produces_a_readable_markdown_table_and_a_csv(toy_df, tmp_
     assert all(f"`{t}`" in md for t in used)
     csv = pd.read_csv(tmp_path / "out" / "compare.csv")
     assert csv.loc[0, "arm"] == "k4" and csv.loc[0, "tags_ami"] > 0.9
+
+
+def test_compare_with_several_seeds_reports_mean_and_spread(toy_df, tmp_path):
+    arms = {"k4": RunConfig(k=4), "k3": RunConfig(k=3)}
+    table, used = compare_arms_seeds(toy_df, arms, [0, 1, 2], cache_dir=tmp_path, n_rounds=2, **QUIET)
+    assert len(table) == 6 and sorted(table["seed"].unique()) == [0, 1, 2]
+    summ = summarise_seeds(table).set_index("arm")
+    assert summ.loc["k4", "n_seeds"] == 3 and summ.loc["k4", "n_clusters"] == 4
+    assert "tags_ami_sd" in summ.columns and summ.loc["k4", "tags_ami_sd"] >= 0
+    out = tmp_path / "compare.md"
+    write_compare(table, used, out, n_docs=len(toy_df), sources={"synthetic-toy": len(toy_df)})
+    text = out.read_text(encoding="utf-8")
+    assert "3 seeds (0, 1, 2)" in text and " ± " in text
+    raw = pd.read_csv(out.with_suffix(".csv"))
+    assert len(raw) == 6  # the CSV keeps every seed

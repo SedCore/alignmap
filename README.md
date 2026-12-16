@@ -116,6 +116,8 @@ alignmap compare --input data/arxiv data/forums --out results/compare --cache-di
 
 Open `results/main/report.md` and `results/compare/compare.md`. Flags given on the command line override a preset, which overrides the defaults.
 
+Figures use Arial when it is installed and otherwise Liberation Sans, which ships with the package and has the same letter widths, so the layout is identical; `run.json` records which one was used. `alignmap replot results/main` redraws a finished run's figures from its saved tables without recomputing anything.
+
 | Flag | Effect |
 |---|---|
 | `--sources alignmentforum lesswrong arxiv` | keep only these sources |
@@ -205,3 +207,5 @@ Other tests cover corpus cleaning and de-duplication, HDBSCAN and UMAP behaviour
 ## License
 
 MIT. If you use this code, see `CITATION.cff`.
+
+The bundled Liberation Sans font files (`src/alignmap/fonts/`) are © Google Corporation and Red Hat, Inc., under the SIL Open Font License 1.1 (`src/alignmap/fonts/OFL.txt`).

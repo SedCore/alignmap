@@ -68,14 +68,47 @@ EXTENDED_TERMS = CORE_TERMS + [
     "automated alignment research",
 ]
 
+# A broader list that keeps the rule of CORE_TERMS: every phrase here was already in use for an
+# alignment or AI-safety topic before 2023, so no year is favoured by vocabulary that did not exist yet.
+# It exists because the core list finds very few papers in 2021-2022 (keyword search misses work whose
+# authors used other names for the same problems). Some of these phrases became much more common after
+# 2022 (e.g. "red teaming"); that is growth in use, which is what the analysis measures, not new
+# vocabulary.
+BROAD_TERMS = CORE_TERMS + [
+    "value learning",
+    "reward modeling",
+    "learning from human preferences",
+    "reward tampering",
+    "reward misspecification",
+    "mesa-optimization",
+    "objective robustness",
+    "power-seeking",
+    "instrumental convergence",
+    "safe exploration",
+    "negative side effects",
+    "AI safety via debate",
+    "iterated amplification",
+    "eliciting latent knowledge",
+    "truthful AI",
+    "red teaming",
+    "cooperative AI",
+    "assistance games",
+    "machine ethics",
+    "AGI safety",
+    "AI risk",
+    "superintelligence",
+    "AI governance",
+]
+
+TERM_SETS = {"core": CORE_TERMS, "broad": BROAD_TERMS, "extended": EXTENDED_TERMS}
+
 HttpGet = Callable[[str], str]
 
 
 def terms_tag(terms: Sequence[str]) -> str:
-    if list(terms) == CORE_TERMS:
-        return "core"
-    if list(terms) == EXTENDED_TERMS:
-        return "extended"
+    for name, listed in TERM_SETS.items():
+        if list(terms) == listed:
+            return name
     return "custom-" + hashlib.sha1("|".join(terms).encode()).hexdigest()[:8]
 
 
