@@ -45,6 +45,35 @@ The main result is **source-adjusted**: cluster shares are computed within each 
 | C14 · agent, utility, agents | 7.5% → 1.9% | -1.97 [-2.40, -1.55] | ▼ smaller share | -2.30 |
 | C19 · theory, natural, decision | 6.0% → 1.5% | -2.01 [-2.52, -1.56] | ▼ smaller share | -2.36 |
 
+## Where does the change happen? Shares within each source group
+
+Each cluster's share of a source group's papers in each period (counts in brackets). A shift that appears in every group is a change in topics; one that appears only in the pooled estimate is a change in the mix of venues.
+
+| Cluster | forum 2021–2022 | forum 2025–2026 | papers 2021–2022 | papers 2025–2026 |
+|---|---:|---:|---:|---:|
+| C17 · openai, anthropic, new | 1.0% (29) | 5.1% (359) | 0.0% (0) | 0.0% (0) |
+| C03 · model, models, reasoning | 1.6% (45) | 7.9% (556) | 5.4% (5) | 14.3% (395) |
+| C12 · model, models, training | 2.2% (62) | 7.6% (537) | 1.1% (1) | 2.5% (69) |
+| C16 · model, models, language | 1.0% (28) | 2.6% (186) | 6.5% (6) | 7.9% (218) |
+| C08 · safety, risk, people | 3.7% (103) | 6.6% (465) | 0.0% (0) | 0.1% (3) |
+| C02 · reward, learning, rlhf | 0.7% (19) | 0.4% (31) | 17.2% (16) | 29.2% (803) |
+| C15 · llms, models, language | 0.9% (25) | 2.5% (174) | 9.7% (9) | 10.8% (296) |
+| C18 · llms, llm, language | 2.5% (70) | 3.7% (262) | 0.0% (0) | 0.0% (0) |
+| C06 · gpt, claude, chatgpt | 4.8% (133) | 6.8% (479) | 0.0% (0) | 0.0% (0) |
+| C09 · safety, systems, risks | 2.2% (62) | 6.3% (442) | 14.0% (13) | 4.5% (125) |
+| C00 · interpretability, features, model | 6.5% (182) | 6.0% (419) | 11.8% (11) | 17.8% (490) |
+| C13 · people, like, think | 5.0% (140) | 5.5% (384) | 0.0% (0) | 0.0% (0) |
+| C10 · ai safety, research, program | 5.8% (160) | 5.9% (417) | 0.0% (0) | 0.1% (2) |
+| C07 · human, consciousness, humans | 6.4% (179) | 5.8% (411) | 0.0% (0) | 0.3% (7) |
+| C05 · agi, compute, time | 9.4% (262) | 7.5% (526) | 0.0% (0) | 0.1% (4) |
+| C01 · agi, risk, people | 10.6% (294) | 8.0% (563) | 1.1% (1) | 0.4% (10) |
+| C11 · alignment, human, agent | 3.1% (86) | 3.0% (209) | 29.0% (27) | 11.1% (305) |
+| C04 · alignment, research, problem | 15.9% (442) | 4.6% (320) | 2.2% (2) | 0.1% (4) |
+| C14 · agent, utility, agents | 9.2% (256) | 2.2% (157) | 1.1% (1) | 0.7% (20) |
+| C19 · theory, natural, decision | 7.3% (202) | 1.9% (132) | 1.1% (1) | 0.1% (2) |
+
+Totals per group and period: forum 2021–2022: 2,779, forum 2025–2026: 7,029, papers 2021–2022: 93, papers 2025–2026: 2,753.
+
 ## Share of papers per cluster and year (pooled)
 
 ![Share of papers by cluster and year](figures/share_heatmap.png)

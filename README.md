@@ -11,10 +11,10 @@
 
 ## Status
 
-v0.2. Pipeline, 150+ offline tests, a ground-truth check on synthetic data, and a **first run on the real literature** (below, October 2026).
-The results are one run of one configuration with one seed, plus a robustness run with a second clustering method. Read them as a first map, with the caveats listed under *Results*, not as settled facts about the field.
+v0.2. Pipeline, 190+ offline tests, a ground-truth check on synthetic data, and a **first run on the real literature** (below, October 2026).
+The results come from one configuration, checked against a second clustering method and five random seeds. Read them as a first map, with the caveats listed under *Results*, not as settled facts about the field.
 
-## Results (October 2026)
+## Results (data of October 2026; seed robustness added December 2026)
 
 **Corpus.** 18,809 documents from January 2021 to October 2026, after de-duplication of cross-posts: 11,960 LessWrong posts that are about AI (by tag or title), 3,062 Alignment Forum posts, and 3,787 arXiv abstracts found with a fixed list of alignment search terms. The EA Forum is not included: at the time of retrieval its API answered automated requests with a bot challenge. The baseline period is 2021–2022 (2,872 documents), the recent period 2025–2026 (9,782).
 
@@ -25,19 +25,38 @@ What changed, within venues (source-adjusted; shares are of all documents in a p
 - **Agent foundations and decision theory shrank the most.** The cluster on agents, utility functions and goal-directedness fell from 7.5% to 1.9%, and the one on decision theory, natural abstractions, infra-Bayesianism and ELK from 6.0% to 1.5%. Both now hold about a quarter of their earlier share (log₂ ≈ −2; the HDBSCAN run gives 4.4% → 0.9%).
 - **General discussion of "the alignment problem" and of research strategy shrank** from 12.8% to 3.6% (HDBSCAN: 8.5% → 2.2%).
 - **Empirical safety work on current models grew.** A cluster on the safety of language and reasoning models (evaluations, emergent misalignment, chain of thought) went from 2.5% to 9.3%, and one on scheming, alignment faking and AI control from 2.1% to 6.5%. The HDBSCAN run isolates chain-of-thought monitoring on its own: 0.2% → 1.9%, the largest relative rise in either run.
-- **Writing about the labs themselves** (OpenAI, Anthropic) grew from 0.9% to 4.0%, and safety policy, governance and advocacy from 3.0% to 5.2%.
-- **Interpretability kept a roughly constant share** (7.6% → 8.6%, interval includes zero; HDBSCAN 8.2% → 8.6%). Its absolute volume grew with the field, but not faster than the field.
+- **Writing about the labs themselves** (OpenAI, Anthropic) grew from 0.9% to 4.0%, and safety policy, governance and advocacy from 3.0% to 5.2%. The labs cluster is the one large shift that does not survive a change of seed (see below); the governance and advocacy cluster does.
+- **Interpretability kept a roughly constant share** (7.6% → 8.6%, interval includes zero; HDBSCAN 8.2% → 8.6%). Its absolute volume grew with the field, but not faster than the field. Across five seeds the rise is significant in two, so "no clear change" is the cautious reading.
 - **RLHF and preference learning look like a composition effect.** Pooled over venues the cluster seems to grow strongly (log₂ +2.8); within venues the change is small and not significant (+0.7, interval [−0.03, +1.83]). Most of the apparent growth comes from arXiv, where RLHF papers are common, taking a larger share of the corpus over time. This is the kind of artefact the source adjustment exists to catch.
 
-**Method comparison.** All three embedders with the same clustering (k-means, k = 20) and the same 18,809 documents, scored on the 6,482 tagged forum posts ([`results/compare-k20`](results/compare-k20/compare.md); configuration in [`configs/fair-k20.json`](configs/fair-k20.json)):
+**Robustness to the random seed.** The main run was repeated with five seeds: the embeddings stay fixed, UMAP and k-means are re-seeded, and each seed's clusters are matched one-to-one to the main run's by document overlap ([`results/robust-k20`](results/robust-k20/robustness.md)). The partitions agree moderately with the main run (adjusted Rand index 0.71–0.77), so single clusters can move. Cluster by cluster:
+
+- The falls of general alignment discussion (C04: significant in the same direction in 5 of 5 seeds, overlap with the main run's cluster 0.90) and of agents and utility functions (C14, 5 of 5) hold; decision theory and natural abstractions (C19) holds in 4 of 5.
+- The rises of scheming, alignment faking and control (C12, 5 of 5), of the safety of language and reasoning models (C03, 4 of 5, always positive) and of governance and advocacy (C08, 5 of 5) hold.
+- The largest single rise of the main run, the cluster about the labs (C17, log₂ +2.1), does not: in one seed it has no counterpart and its change ranges from −0.85 to +2.09. It describes that partition, not a stable topic.
+
+**Themes.** To see past moving cluster boundaries, related clusters were grouped into six themes from their keywords and representative titles ([`configs/themes-k20.json`](configs/themes-k20.json); results in [`results/themes-k20`](results/themes-k20/themes.md)). The themes were chosen after the cluster results were known, so they check the boundaries rather than test something new; all six are reported. Shares of each venue group's documents, main-run seed; the interval covers the sampling of documents (bootstrap, 95% Bonferroni-adjusted over the 12 theme × group cells), the seed range covers the randomness of the method:
+
+| Theme (clusters) | Forums 2021–22 → 2025–26 | Change, points [interval] | Over five seeds | Holds |
+|---|---:|---|---|:---:|
+| Conceptual alignment and agent foundations (C04, C14, C19) | 32.4% → 8.7% | −23.7 [−26.4, −20.9] | [−25.1, −21.7] | yes |
+| Misalignment, scheming and control in current models (C03, C12) | 3.9% → 15.5% | +11.7 [+10.1, +13.3] | [+4.8, +12.2] | yes |
+| Labs, governance and advocacy (C08, C09, C17) | 7.0% → 18.0% | +11.0 [+9.1, +12.9] | [+7.0, +11.3] | yes |
+| Interpretability and model internals (C00, C16) | 7.6% → 8.6% | +1.1 [−0.7, +2.8] | [+0.0, +6.2] | no |
+| AGI risk, timelines and general discussion (C01, C05, C13) | 25.0% → 21.0% | −4.1 [−6.8, −1.4] | [−4.1, +0.9] | no |
+| Values, preferences and RLHF (C02, C11, C15) | 4.7% → 5.9% | +1.2 [−0.2, +2.6] | [−1.7, +1.2] | no |
+
+On the forums (2,779 posts in 2021–2022, 7,029 in 2025–2026), conceptual and agent-foundations work went from about a third of AI posts to under a tenth. The room it left went to empirical work on misalignment and control in current models and to writing about the labs, governance and advocacy; interpretability's share barely moved. For arXiv the baseline holds only 93 abstracts, so the intervals are wide: misalignment and control rises (+10.4 points [+1.7, +16.7]) and labs, governance and advocacy falls (−9.3 [−20.5, −0.0]), but these rest on 6 and 13 papers from 2021–2022 and should be read as provisional.
+
+**Method comparison.** All three embedders with the same clustering (k-means, k = 20) and the same 18,809 documents, scored on the 6,482 tagged forum posts, mean ± standard deviation over three seeds ([`results/compare-k20-seeds`](results/compare-k20-seeds/compare.md); single-seed run in [`results/compare-k20`](results/compare-k20/compare.md); configuration in [`configs/fair-k20.json`](configs/fair-k20.json)):
 
 | Embedding (→ UMAP → k-means, k = 20) | Tag agreement (AMI) | V-measure | Stability (ARI) |
 |---|---:|---:|---:|
-| TF-IDF + LSA, no neural model, no UMAP | 0.257 | 0.268 | 0.61 |
-| SPECTER, the embedder of the 2022 analysis | 0.235 | 0.245 | 0.64 |
-| BGE-small, general-purpose | **0.298** | **0.309** | 0.62 |
+| TF-IDF + LSA, no neural model, no UMAP | 0.261 ± 0.004 | 0.271 ± 0.004 | 0.61 ± 0.03 |
+| SPECTER, the embedder of the 2022 analysis | 0.233 ± 0.001 | 0.244 ± 0.001 | 0.65 ± 0.04 |
+| BGE-small, general-purpose | **0.297 ± 0.002** | **0.308 ± 0.002** | 0.62 ± 0.02 |
 
-On this forum-heavy corpus the general-purpose embedder matches the authors' own topic tags best. SPECTER, which was trained on citation links between scientific papers, does slightly worse than plain bag-of-words here. The differences are moderate and come from one seed; they have not yet been checked across seeds.
+On this forum-heavy corpus the general-purpose embedder matches the authors' own topic tags best. SPECTER, which was trained on citation links between scientific papers, does slightly worse than plain bag-of-words here. The differences are moderate, but the ranking on tag agreement holds across seeds: the standard deviations are at most 0.004, far smaller than the gaps. The differences in stability are within seed-to-seed variation.
 
 The comparison at each preset's own settings ([`results/compare-presets`](results/compare-presets/compare.md)) shows why the like-for-like version is needed: the 2022-style arm with k = 5 scores 0.169, partly because five clusters cannot match thirty tags, and HDBSCAN scores 0.410 but leaves 59% of documents unassigned and is scored only on the 39% of tagged posts it does cluster.
 
@@ -56,6 +75,11 @@ alignmap run --input data/arxiv data/forums --out results/main-k20 --preset mode
     --drop-tags Newsletters --cache-dir .cache
 alignmap compare --input data/arxiv data/forums --out results/compare-k20 --configs configs/fair-k20.json \
     --drop-tags Newsletters --cache-dir .cache
+alignmap compare --input data/arxiv data/forums --out results/compare-k20-seeds --configs configs/fair-k20.json \
+    --seeds 0 1 2 --drop-tags Newsletters --cache-dir .cache
+alignmap robustness --input data/arxiv data/forums --out results/robust-k20 --seeds 0 1 2 3 4 \
+    --preset modern-fast --clusterer kmeans --k 20 --drop-tags Newsletters --cache-dir .cache
+alignmap themes --labels results/robust-k20/labels_by_seed.csv --themes configs/themes-k20.json --out results/themes-k20
 ```
 
 The forums and arXiv keep changing, so a fresh fetch will not give identical numbers; `run.json` records the SHA-256 of every input file used here. On a 4-vCPU machine without a GPU, embedding the corpus took about an hour with BGE-small and about four hours with SPECTER; everything else takes minutes once embeddings are cached.

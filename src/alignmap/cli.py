@@ -16,7 +16,7 @@ from .fetch import TERM_SETS, fetch_years
 from .forum import FORUMS, fetch_forums
 from .pipeline import RunConfig, run_pipeline
 from .presets import PRESETS, apply_preset
-from .robust import load_themes, robustness, theme_markdown, theme_table, write_robustness
+from .robust import load_themes, robustness, theme_changes, theme_markdown, theme_table, write_robustness
 from .toy import make_composition_toy, make_toy_records
 from .trends import parse_year_range
 
@@ -180,6 +180,7 @@ def _cmd_themes(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     tt.to_csv(out / "themes.csv", index=False)
+    theme_changes(tt).to_csv(out / "theme_changes.csv", index=False)
     (out / "themes.md").write_text("\n".join(["# Themes", ""] + theme_markdown(tt, themes)), encoding="utf-8")
     print(f"Wrote {out / 'themes.md'}")
     return 0

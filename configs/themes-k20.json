@@ -1,0 +1,8 @@
+{
+  "conceptual alignment and agent foundations": ["C04", "C14", "C19"],
+  "misalignment, scheming and control in current models": ["C03", "C12"],
+  "interpretability and model internals": ["C00", "C16"],
+  "labs, governance and advocacy": ["C08", "C09", "C17"],
+  "AGI risk, timelines and general discussion": ["C01", "C05", "C13"],
+  "values, preferences and RLHF": ["C02", "C11", "C15"]
+}

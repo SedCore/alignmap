@@ -207,6 +207,49 @@ def theme_summary(table: pd.DataFrame) -> pd.DataFrame:
     return agg
 
 
+def theme_changes(table: pd.DataFrame, *, n_boot: int = 20000, alpha: float = 0.05, seed: int = 0) -> pd.DataFrame:
+    """Change in each theme's share (recent minus baseline) within each source group.
+
+    Two sources of uncertainty are reported separately:
+    * sampling of papers, for the reference seed: a bootstrap interval for the difference in shares
+      (each period's papers resampled with replacement; membership is binary, so the resample is
+      binomial), Bonferroni-adjusted over all theme x group cells;
+    * randomness of the method: the smallest and largest difference over the seeds.
+    ``holds`` is True when the interval excludes zero and every seed gives a difference of the same sign.
+    """
+    periods = list(dict.fromkeys(table["period"]))
+    if len(periods) != 2:
+        raise ValueError("theme_changes needs exactly two periods (baseline and recent)")
+    base, recent = periods
+    ref_seed = int(table["seed"].iloc[0])
+    cells = list(table.groupby(["theme", "group"], sort=False))
+    level = alpha / max(1, len(cells))
+    rng = np.random.default_rng(seed)
+    rows = []
+    for (theme, group), sub in cells:
+        wide = sub.pivot(index="seed", columns="period", values="share")
+        diffs = (wide[recent] - wide[base]).dropna()
+        ref = sub[sub["seed"] == ref_seed].set_index("period")
+        n_b, n_r = int(ref.at[base, "total"]), int(ref.at[recent, "total"])
+        p_b, p_r = ref.at[base, "share"], ref.at[recent, "share"]
+        if n_b and n_r:
+            boot = rng.binomial(n_r, p_r, n_boot) / n_r - rng.binomial(n_b, p_b, n_boot) / n_b
+            lo, hi = np.quantile(boot, [level / 2, 1 - level / 2])
+        else:
+            lo = hi = float("nan")
+        d = p_r - p_b
+        same_sign = len(diffs) > 0 and (bool((diffs > 0).all()) or bool((diffs < 0).all()))
+        rows.append({
+            "theme": theme, "group": group, "n_baseline": n_b, "n_recent": n_r,
+            "share_baseline": p_b, "share_recent": p_r, "change": d, "ci_low": lo, "ci_high": hi,
+            "change_seed_min": diffs.min() if len(diffs) else float("nan"),
+            "change_seed_max": diffs.max() if len(diffs) else float("nan"),
+            "holds": bool((lo > 0 or hi < 0) and same_sign and np.sign(d) == np.sign(diffs.iloc[0])),
+            "interval_level": 1 - level,
+        })
+    return pd.DataFrame(rows)
+
+
 # --- writing ---------------------------------------------------------------------------------------
 
 
@@ -263,6 +306,7 @@ def write_robustness(res: dict, out_dir, df: pd.DataFrame, cfg: RunConfig, theme
     if themes:
         tt = theme_table(labels, themes, cfg.baseline, cfg.recent)
         tt.to_csv(out_dir / "themes.csv", index=False)
+        theme_changes(tt).to_csv(out_dir / "theme_changes.csv", index=False)
         lines += theme_markdown(tt, themes)
     path = out_dir / "robustness.md"
     path.write_text("\n".join(lines), encoding="utf-8")
@@ -284,6 +328,26 @@ def theme_markdown(tt: pd.DataFrame, themes: dict[str, list[int]]) -> list[str]:
             cells.append("—" if row.empty else f"{_pct(row['mean'].iloc[0])} [{_pct(row['min'].iloc[0])}, {_pct(row['max'].iloc[0])}]")
         lines.append(f"| {theme} | {group} | " + " | ".join(cells) + " |")
     lines.append("")
+    if len(periods) == 2:
+        ch = theme_changes(tt)
+        pp = lambda x: "—" if pd.isna(x) else f"{100 * x:+.1f}"  # noqa: E731
+        level = ch["interval_level"].iloc[0] if len(ch) else 0.95
+        lines += [
+            f"Change in share, {periods[1]} minus {periods[0]}, in percentage points. Interval: sampling of papers "
+            f"for the reference seed ({100 * level:.2f}% bootstrap interval, i.e. 95% Bonferroni-adjusted over the "
+            f"{len(ch)} cells). Seeds: smallest and largest change over the seeds. *Holds* when the interval excludes "
+            "zero and every seed agrees on the sign.",
+            "",
+            "| Theme | Group | Papers (before → after) | Change [interval] | Seeds [min, max] | Holds |",
+            "|---|---|---:|---|---|:---:|",
+        ]
+        for _, r in ch.iterrows():
+            lines.append(
+                f"| {r['theme']} | {r['group']} | {r['n_baseline']:,} → {r['n_recent']:,} | {pp(r['change'])} "
+                f"[{pp(r['ci_low'])}, {pp(r['ci_high'])}] | [{pp(r['change_seed_min'])}, {pp(r['change_seed_max'])}] "
+                f"| {'yes' if r['holds'] else 'no'} |"
+            )
+        lines.append("")
     return lines
 
 

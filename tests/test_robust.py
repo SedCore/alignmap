@@ -14,6 +14,7 @@ from alignmap.robust import (
     match_to_reference,
     parse_themes,
     robustness,
+    theme_markdown,
     theme_summary,
     theme_table,
     write_robustness,
@@ -137,6 +138,74 @@ def test_theme_table_computes_shares_within_each_group_and_period():
     assert summ.loc[("new", "forum", "2025–2026"), "max"] == 1.0
 
 
+def _labels_with_known_shares(n_before, n_after, p_before, p_after, seeds=(0, 1, 2)):
+    """Labels where theme 'a' (cluster 1) has share p_before then p_after in group 'forum', for every seed."""
+    rows = []
+    for year, n, p in ((2021, n_before, p_before), (2025, n_after, p_after)):
+        k = int(round(n * p))
+        lab = np.array([1] * k + [2] * (n - k))
+        row = {"group": ["forum"] * n, "year": [year] * n, "id": range(n), "source": ["x"] * n}
+        row.update({f"seed_{s}": lab for s in seeds})
+        rows.append(pd.DataFrame(row))
+    return pd.concat(rows, ignore_index=True)
+
+
+def test_theme_changes_reports_the_change_its_interval_and_the_seed_spread():
+    from alignmap.robust import theme_changes
+
+    labels = _labels_with_known_shares(2000, 4000, 0.30, 0.10)
+    tt = theme_table(labels, {"a": [1]}, (2021, 2022), (2025, 2026))
+    ch = theme_changes(tt).set_index("theme")
+    r = ch.loc["a"]
+    assert r["change"] == pytest.approx(-0.20, abs=1e-9)
+    assert r["ci_low"] < -0.20 < r["ci_high"] and r["ci_high"] < 0
+    assert r["change_seed_min"] == r["change_seed_max"] == pytest.approx(-0.20, abs=1e-9)
+    assert bool(r["holds"]) and r["n_baseline"] == 2000 and r["n_recent"] == 4000
+
+
+def test_a_small_baseline_gives_a_wide_interval_and_no_claim():
+    from alignmap.robust import theme_changes
+
+    labels = _labels_with_known_shares(20, 4000, 0.15, 0.10)
+    r = theme_changes(theme_table(labels, {"a": [1]}, (2021, 2022), (2025, 2026))).iloc[0]
+    assert r["ci_low"] < 0 < r["ci_high"] and not r["holds"]
+
+
+def test_seeds_that_disagree_on_the_sign_mean_the_change_does_not_hold():
+    from alignmap.robust import theme_changes
+
+    n = 3000
+    before = np.r_[np.ones(900, int), np.full(n - 900, 2)]  # 30% in cluster 1
+    after = np.r_[np.ones(1200, int), np.full(n - 1200, 2)]  # 40% in cluster 1 for the reference seed
+    after_other = np.r_[np.ones(600, int), np.full(n - 600, 2)]  # 20% for seed 1: opposite sign
+    labels = pd.DataFrame({
+        "group": "forum", "year": [2021] * n + [2025] * n, "id": range(2 * n), "source": "x",
+        "seed_0": np.r_[before, after], "seed_1": np.r_[before, after_other],
+    })
+    r = theme_changes(theme_table(labels, {"a": [1]}, (2021, 2022), (2025, 2026))).iloc[0]
+    assert r["ci_low"] > 0  # the reference seed alone would look clear-cut
+    assert r["change_seed_min"] < 0 < r["change_seed_max"] and not r["holds"]
+
+
+def test_the_interval_is_bonferroni_adjusted_over_cells():
+    from alignmap.robust import theme_changes
+
+    labels = _labels_with_known_shares(500, 500, 0.3, 0.3)
+    one = theme_changes(theme_table(labels, {"a": [1]}, (2021, 2022), (2025, 2026)))
+    two = theme_changes(theme_table(labels, {"a": [1], "b": [2]}, (2021, 2022), (2025, 2026)))
+    assert one["interval_level"].iloc[0] == pytest.approx(0.95)
+    assert two["interval_level"].iloc[0] == pytest.approx(0.975)
+    width = lambda d: (d["ci_high"] - d["ci_low"]).iloc[0]  # noqa: E731
+    assert width(two) > width(one)
+
+
+def test_theme_markdown_includes_the_change_table():
+    labels = _labels_with_known_shares(500, 800, 0.4, 0.2)
+    text = "\n".join(theme_markdown(theme_table(labels, {"a": [1]}, (2021, 2022), (2025, 2026)), {"a": [1]}))
+    assert "| Theme | Group | Papers (before → after) | Change [interval] | Seeds [min, max] | Holds |" in text
+    assert "| a | forum | 500 → 800 | -20.0 [" in text and "| yes |" in text
+
+
 def test_write_robustness_writes_the_report_tables_and_themes(robust_result, composition_df, tmp_path):
     res, cfg = robust_result
     themes = {"falling": [int(res["summary"].iloc[-1]["cluster"])], "rising": [int(res["summary"].iloc[0]["cluster"])]}
@@ -173,3 +242,4 @@ def test_cli_robustness_and_themes_end_to_end(tmp_path, composition_records):
     assert main(["themes", "--labels", str(out / "labels_by_seed.csv"), "--themes", str(themes), "--out", str(out2)]) == 0
     text = (out2 / "themes.md").read_text(encoding="utf-8")
     assert "**a**: C00" in text and "**b**: C01, C02" in text
+    assert (out2 / "theme_changes.csv").exists() and "Holds" in text
