@@ -175,7 +175,11 @@ def parse_feed(xml_text: str) -> tuple[list[dict], int]:
 # arXiv has enforced tighter per-IP limits since February 2026 and a throttle (HTTP 429) can last
 # several minutes, so the waits grow to five minutes (about 27 minutes in all) before giving up.
 RETRY_WAITS = (30, 60, 120, 240, 300, 300, 300, 300)
+# Server errors (5xx) and network failures get a shorter schedule: when arXiv keeps failing on a
+# request, the caller asks for a smaller page instead of waiting it out (see fetch_window).
+SERVER_ERROR_WAITS = (30, 60, 120)
 MAX_RETRY_AFTER = 900  # never wait longer than this, whatever the server asks
+MIN_PAGE_SIZE = 25
 
 
 def _retry_after(exc) -> float:
@@ -188,24 +192,34 @@ def _retry_after(exc) -> float:
 
 
 def default_http_get(
-    url: str, *, waits: Sequence[float] = RETRY_WAITS, timeout: int = 60, sleep=time.sleep, log=print
+    url: str, *, waits: Sequence[float] = RETRY_WAITS, server_waits: Sequence[float] = SERVER_ERROR_WAITS,
+    timeout: int = 60, sleep=time.sleep, log=print,
 ) -> str:
-    """GET with patient retries on 429, 5xx and network errors (one try, then one per entry of ``waits``)."""
+    """GET with retries: ``waits`` for throttling (429), ``server_waits`` for 5xx and network errors.
+
+    Each kind of failure has its own budget; the last failure of a kind is raised.
+    """
     req = urllib.request.Request(url, headers={"User-Agent": "alignmap/0.1 (research prototype)"})
-    for attempt in range(len(waits) + 1):
+    used = {"throttle": 0, "server": 0}
+    while True:
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read().decode("utf-8")
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
             code = getattr(exc, "code", None)
-            retriable = code is None or code == 429 or code >= 500
-            if not retriable or attempt == len(waits):
+            if code == 429:
+                kind, schedule = "throttle", waits
+            elif code is None or code >= 500:
+                kind, schedule = "server", server_waits
+            else:
                 raise
-            wait = max(waits[attempt], _retry_after(exc))
+            if used[kind] == len(schedule):
+                raise
+            wait = max(schedule[used[kind]], _retry_after(exc))
+            used[kind] += 1
             log(f"    arXiv answered {code or type(exc).__name__}; waiting {wait:.0f} s "
-                f"(retry {attempt + 1} of {len(waits)})")
+                f"(retry {used[kind]} of {len(schedule)})")
             sleep(wait)
-    raise RuntimeError("unreachable")
 
 
 def fetch_window(
@@ -232,7 +246,16 @@ def fetch_window(
     stopped_early = False
     while len(out) < max_results:
         n = min(page_size, max_results - len(out))
-        records, total = parse_feed(http_get(_url(query, start, n)))
+        try:
+            records, total = parse_feed(http_get(_url(query, start, n)))
+        except urllib.error.HTTPError as exc:
+            # arXiv tends to fail on heavy requests: ask for the same papers in smaller pages
+            if exc.code >= 500 and n > MIN_PAGE_SIZE:
+                page_size = max(MIN_PAGE_SIZE, n // 2)
+                log(f"    arXiv keeps failing on {n} papers per request; trying {page_size}")
+                sleep(delay)
+                continue
+            raise
         if not records and start < min(total, max_results):
             if empty < empty_retries:
                 empty += 1
@@ -250,7 +273,7 @@ def fetch_window(
             break
         sleep(delay)
     if info is not None:
-        info.update(total_reported=total, stopped_early=stopped_early)
+        info.update(total_reported=total, stopped_early=stopped_early, page_size_used=page_size)
     return out
 
 
@@ -263,6 +286,7 @@ def fetch_years(
     refresh: bool = False,
     page_size: int = 100,
     delay: float = 3.1,
+    terms_per_query: int | None = None,
     http_get: HttpGet | None = None,
     sleep=time.sleep,
     log=print,
@@ -271,6 +295,9 @@ def fetch_years(
 
     The current calendar year is always re-fetched because it is still growing.
     A manifest with the exact query terms and retrieval time is written next to the data.
+    ``terms_per_query`` splits the OR over the terms into several lighter queries whose results are
+    merged without duplicates (the union is the same set of papers); a year's file is written only
+    once all its queries have succeeded.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -292,24 +319,39 @@ def fetch_years(
             paths.append(path)
             continue
         log(f"{y}: fetching from arXiv ...")
-        query = build_query(terms, date(y, 1, 1), date(y, 12, 31))
-        info: dict = {}
-        records = fetch_window(
-            query,
-            max_results=max_per_year,
-            page_size=page_size,
-            delay=delay,
-            http_get=http_get,
-            sleep=sleep,
-            log=log,
-            info=info,
-        )
+        k = terms_per_query or len(terms)
+        chunks = [list(terms[i:i + k]) for i in range(0, len(terms), k)]
+        merged: dict[str, dict] = {}
+        infos: list[dict] = []
+        for j, chunk in enumerate(chunks, 1):
+            if len(chunks) > 1:
+                log(f"  query {j} of {len(chunks)} ({len(chunk)} terms)")
+            info: dict = {}
+            found = fetch_window(
+                build_query(chunk, date(y, 1, 1), date(y, 12, 31)),
+                max_results=max_per_year,
+                page_size=page_size,
+                delay=delay,
+                http_get=http_get,
+                sleep=sleep,
+                log=log,
+                info=info,
+            )
+            for rec in found:
+                merged.setdefault(rec["id"], rec)
+            infos.append({**info, "n": len(found), "capped": len(found) >= max_per_year})
+            if j < len(chunks):
+                sleep(delay)
+        records = list(merged.values())
         write_jsonl(records, path)
         manifest["years"][str(y)] = {
             "n": len(records),
-            "capped": len(records) >= max_per_year,
-            "total_reported": info.get("total_reported"),
-            "stopped_early": info.get("stopped_early", False),
+            "capped": any(i["capped"] for i in infos),
+            "total_reported": sum(i.get("total_reported") or 0 for i in infos),
+            "stopped_early": any(i.get("stopped_early", False) for i in infos),
+            "queries": len(chunks),
+            "terms_per_query": k,
+            "per_query": [{key: i.get(key) for key in ("n", "total_reported", "page_size_used")} for i in infos],
             "retrieved": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         # saved after every year, so an interrupted fetch keeps the provenance of the years it finished

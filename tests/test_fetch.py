@@ -154,7 +154,7 @@ def test_http_get_retries_then_gives_up(monkeypatch):
 
     monkeypatch.setattr(fetch.urllib.request, "urlopen", boom)
     with pytest.raises(urllib.error.HTTPError):
-        fetch.default_http_get("http://x", waits=(5, 10), sleep=waits.append, log=lambda *_: None)
+        fetch.default_http_get("http://x", server_waits=(5, 10), sleep=waits.append, log=lambda *_: None)
     assert len(attempts) == 3
     assert waits == [5, 10]  # one wait per retry, no sleep after the final failure
 
@@ -211,7 +211,7 @@ def test_an_empty_page_is_asked_for_again_before_moving_on():
     info = {}
     out = fetch.fetch_window("q", page_size=2, delay=1.0, http_get=http_get, sleep=sleeps.append,
                              log=lambda *_: None, info=info)
-    assert len(out) == 5 and info == {"total_reported": 5, "stopped_early": False}
+    assert len(out) == 5 and info["total_reported"] == 5 and info["stopped_early"] is False
     assert ("empty", 2) in calls and 10.0 in sleeps
 
 
@@ -289,3 +289,129 @@ def test_cli_accepts_the_broad_term_set():
     from alignmap.cli import build_parser
 
     assert build_parser().parse_args(["fetch", "--terms", "broad"]).terms == "broad"
+
+
+def test_throttling_and_server_errors_have_separate_budgets(monkeypatch):
+    import urllib.error
+
+    answers = iter([429, 500, 429, 500])
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"ok"
+
+    def flaky(req, timeout=None):
+        code = next(answers, None)
+        if code is not None:
+            raise urllib.error.HTTPError("http://x", code, "err", {}, None)
+        return Resp()
+
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", flaky)
+    waits = []
+    out = fetch.default_http_get("http://x", waits=(300, 300), server_waits=(30, 60), sleep=waits.append,
+                                 log=lambda *_: None)
+    assert out == "ok" and waits == [300, 30, 300, 60]
+
+
+def test_server_errors_are_not_waited_out_for_long():
+    assert sum(fetch.SERVER_ERROR_WAITS) <= 5 * 60 < sum(fetch.RETRY_WAITS)
+
+
+def test_a_failing_heavy_page_is_asked_for_in_smaller_pages():
+    import urllib.error
+
+    calls, logs = [], []
+    serve = fake_arxiv(120, calls)
+
+    def http_get(url):
+        n = int(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["max_results"][0])
+        if n > 50:
+            calls.append(("fail", n))
+            raise urllib.error.HTTPError(url, 500, "Internal Server Error", {}, None)
+        return serve(url)
+
+    info = {}
+    out = fetch.fetch_window("q", page_size=200, delay=1.0, http_get=http_get, sleep=lambda s: None,
+                             log=logs.append, info=info)
+    assert len(out) == 120 and len({r["id"] for r in out}) == 120
+    assert ("fail", 200) in calls and ("fail", 100) in calls and info["page_size_used"] == 50
+    assert any("trying 100" in line for line in logs)
+
+
+def test_a_server_error_at_the_smallest_page_size_is_raised():
+    import urllib.error
+
+    def http_get(url):
+        raise urllib.error.HTTPError(url, 500, "Internal Server Error", {}, None)
+
+    with pytest.raises(urllib.error.HTTPError):
+        fetch.fetch_window("q", page_size=100, http_get=http_get, sleep=lambda s: None, log=lambda *_: None)
+
+
+def test_a_client_error_is_not_retried_with_smaller_pages():
+    import urllib.error
+
+    calls = []
+
+    def http_get(url):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 400, "Bad Request", {}, None)
+
+    with pytest.raises(urllib.error.HTTPError):
+        fetch.fetch_window("q", page_size=100, http_get=http_get, sleep=lambda s: None, log=lambda *_: None)
+    assert len(calls) == 1
+
+
+def _by_term_arxiv(papers_by_term: dict, queries: list):
+    """An http_get that answers an OR query with the union of the papers of the terms it contains."""
+    def http_get(url):
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        q, start, n = qs["search_query"][0], int(qs["start"][0]), int(qs["max_results"][0])
+        queries.append(q)
+        ids = sorted({i for term, found in papers_by_term.items() if f'all:"{term}"' in q for i in found})
+        return make_feed([entry(i) for i in ids[start:start + n]], len(ids))
+    return http_get
+
+
+def test_split_queries_give_the_same_papers_as_one_query(tmp_path):
+    papers = {"a": [1, 2, 3], "b": [3, 4], "c": [5], "d": [1, 6]}
+    one, split = [], []
+    p1 = fetch.fetch_years([2022], tmp_path / "one", list(papers), http_get=_by_term_arxiv(papers, one),
+                           sleep=lambda s: None, log=lambda *_: None)
+    p2 = fetch.fetch_years([2022], tmp_path / "split", list(papers), terms_per_query=2,
+                           http_get=_by_term_arxiv(papers, split), sleep=lambda s: None, log=lambda *_: None)
+    ids = lambda p: sorted(r["id"] for r in read_jsonl(p[0]))  # noqa: E731
+    assert ids(p1) == ids(p2) and len(ids(p2)) == 6  # paper 1 and paper 3 are found twice, kept once
+    assert len(one) == 1 and len(split) == 2
+    manifest = next((tmp_path / "split").glob("manifest_*.json")).read_text(encoding="utf-8")
+    assert '"queries": 2' in manifest and '"terms_per_query": 2' in manifest
+
+
+def test_a_year_is_saved_only_when_all_its_queries_succeed(tmp_path):
+    papers = {"a": [1, 2], "b": [3]}
+    good = _by_term_arxiv(papers, [])
+
+    def http_get(url):
+        if 'all:"b"' in urllib.parse.unquote_plus(url):
+            raise RuntimeError("arXiv down")
+        return good(url)
+
+    with pytest.raises(RuntimeError):
+        fetch.fetch_years([2022], tmp_path, list(papers), terms_per_query=1, http_get=http_get,
+                          sleep=lambda s: None, log=lambda *_: None)
+    assert not list(tmp_path.glob("arxiv_*_2022.jsonl"))
+
+
+def test_cli_fetch_passes_terms_per_query(monkeypatch, tmp_path):
+    from alignmap import cli
+
+    seen = {}
+    monkeypatch.setattr(cli, "fetch_years", lambda years, out, terms, **kw: seen.update(kw) or [])
+    assert cli.main(["fetch", "--years", "2022-2022", "--terms-per-query", "12", "--out", str(tmp_path)]) == 0
+    assert seen["terms_per_query"] == 12
